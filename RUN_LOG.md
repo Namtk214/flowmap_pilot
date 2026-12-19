@@ -47,3 +47,19 @@
   - `M7_guided_with_cache`: `686.13s`, peak VRAM `33,479.9 MB`, `1,280` transformer NFEs, `888` VJPs.
   - `M10_guided_with_cache`: `697.74s`, peak VRAM `33,479.9 MB`, `1,280` transformer NFEs, `960` VJPs.
   - `full_campaign_M0_once` (60 groups, 480 PNGs): **`1,559.71s` (`0.433` GPU-hours)** + `36.04s` model load + `0.35s` warmup.
+
+## 5. Follow-up Run: `fmrg20_m0_m10_norm` (`grad_norm_mode: normalize`, `M10` vs `M0`)
+
+- **Config**: `configs/pilot_m10_norm.yaml` (`methods: [M0, M10]`, `grad_norm_mode: normalize`, `step_size: 1.0`, `beta: 0.3`, reusing exact 20-prompt `manifest.jsonl` and verified `M0` cache/images).
+- **Hardware**: Vast.ai `NVIDIA A100-PCIE-40GB` (`driver=595.112.07`), `validate --limit 20`: `passed=true`, `40/40` groups, `320/320` PNGs, `pending_evaluators=[]`, `n_failures=0`.
+- **Breakthrough Results (`runs/fmrg20_m0_m10_norm/reports/report.md`)**:
+  - **Top-1 Winner vs `M0 Bo8`**:
+    - `ImageReward Top-1`: **`1.5960` vs `1.3028`** (`Δ = +0.2932`, 95% CI **`[+0.1792, +0.4506]`**, **`20/0/0` wins — 100% win rate across all 20 prompts**).
+    - Held-out Top-1: `CLIP cosine` `+0.0100` (`12W/8L`); `PickScore` median Δ `+0.0145` (`11W/9L`, mean `-0.0315`); `HPSv3` median Δ `+0.0937` (`11W/9L`, mean `-0.0311`) — no held-out collapse.
+  - **Group-8 Set Quality & Diversity (all 8 seeds pre-selection)**:
+    - `mean_reward`: **`1.2086` vs `0.7542`** (`Δ = +0.4544`, 95% CI **`[+0.3421, +0.5673]`**, **`20/0/0` wins** — group mean beats `M0` `Best-of-4` `1.1940`).
+    - `min_reward` (worst-of-8): **`0.5529` vs `0.0789`** (`Δ = +0.4740`, median Δ `+0.6449`, 95% CI **`[+0.1775, +0.7438]`**, **`16W/4L`**).
+    - `SAT` (`r >= 0.8230`): **`80.0%` vs `50.0%`** (`Δ = +30.0%`, 95% CI `[+20.6%, +39.4%]`, **`16W/4T/0L`**).
+    - `AllSAT` (all 8 seeds `>= 0.8230`): **`45.0%` vs `10.0%`** (`Δ = +35.0%`, 95% CI `[+15.0%, +55.0%]`, **`7W/13T/0L`**).
+    - `DreamSim`: **`0.2889` vs `0.2736`** (**`105.6%` of `M0`**); closest-pair `dreamsim_min_pair` **`+0.0189`** (CI `[+0.0068, +0.0316]`, `15W/5L`); `dreamsim_nn_mean` **`+0.0157`** (CI `[+0.0042, +0.0283]`, `13W/7L`); `LPIPS` `0.6805` (`101.4%` M0); `DINO dist` `0.3631` (`101.2%` M0); `duplicate_hash_rate = 0.0000`.
+  - **M10_norm GPU Sampling Time**: `652.39s` across 20 prompts (~`32.6s/prompt` with `M0` cache), peak VRAM `33,456.5 MB`.

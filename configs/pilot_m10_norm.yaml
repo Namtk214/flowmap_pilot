@@ -1,0 +1,36 @@
+run: fmrg20_m0_m10_norm
+manifest: runs/fmrg20_m0_m10_norm/manifest.jsonl
+methods: [M0, M10]
+data: {dataset: pick_a_pic, split: train, prompts: 20, k: 8, repeat: 0, seed_salt: "20261219"}
+generator:
+  model: black-forest-labs/FLUX.1-dev
+  lora: vendor/fmrg/checkpoints/flux-flowmap-lora-512
+  resolution: 512
+  guidance_scale: 3.5
+  sample_mode: flow_map1
+  grad_mode: jac
+  grad_norm_mode: normalize
+  num_steps: 16
+  early_stop: 4
+  unguided_steps: 2
+  warmup_steps: 0
+  warmup_particles: 1
+  num_optim_iters: 1
+  grad_checkpointing: true
+  step_size: 1.0
+  lmbda: 0.0
+  dtype: bfloat16
+  microbatch: 1
+loss:
+  reward: ImageReward-v1.0
+  beta: 0.3
+  eps: 1.0e-8
+  loss_gate: 1.0e-6
+  hook: joint_block_12_image_attn
+  dino: dinov2_vitl14
+  dino_crop: 224
+evaluation:
+  held_out: [HPSv3, PickScore_v1]
+  bootstrap_draws: 10000
+  seed: 20261219
+  rho_source: M0_all_final
