@@ -1,0 +1,50 @@
+[build-system]
+requires = ["setuptools>=61.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "flowmap-pilot"
+version = "0.1.0"
+description = "Flow Map Reward Guidance (FMRG-J) 20-prompt Bo8 pilot comparing M0, M7 (HH), and M10 (HD)."
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+    "numpy>=1.26",
+    "scipy>=1.11",
+    "pyyaml>=6.0",
+    "pillow>=10.0",
+    "pandas>=2.0",
+    "pyarrow>=14.0",
+    "safetensors>=0.4",
+    "matplotlib>=3.8",
+    "torch>=2.1",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=7.4",
+]
+gpu = [
+    "torchvision>=0.16",
+    "diffusers>=0.34.0",
+    "transformers>=4.41.2",
+    "accelerate>=1.0",
+    "peft>=0.11.1",
+    "huggingface-hub>=0.24",
+    "datasets>=3.0",
+    "timm>=1.0",
+    "lpips>=0.1.4",
+    "dreamsim",
+    "open-clip-torch",
+]
+
+[project.scripts]
+pilot = "pilot.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["pilot*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"

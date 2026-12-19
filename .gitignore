@@ -1,0 +1,28 @@
+# Python & packaging
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.pytest_cache/
+build/
+dist/
+.venv/
+
+# OS
+.DS_Store
+
+# Upstream vendor repo (commit pinned in fmrg.commit; weights never committed)
+vendor/fmrg/
+
+# Generated experiment artifacts and caches
+runs/
+data/*.jsonl
+data/*.parquet
+*.safetensors
+*.pt
+*.pth
+*.bin
+
+# Credentials / tokens
+.env
+*.token

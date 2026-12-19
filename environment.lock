@@ -1,0 +1,42 @@
+# Flow Map Bo8 Pilot — Environment Lock
+# Generated on CPU-only development host (macOS, Python 3.12.2)
+
+[upstream]
+fmrg_repo = https://github.com/jrrhuang/fmrg.git
+fmrg_commit = be485ba40f1d1c163b95ad61112aca6baa13ed22
+fmrg_lora_hf_repo = gabeguofanclub/flux-1-dev-flowmap-lsd
+fmrg_lora_512_file = 01-12-26/runs/res_512_steps_50k_rank_64_lr_1e-4/checkpoint-43000/pytorch_lora_weights.safetensors
+generator_model = black-forest-labs/FLUX.1-dev
+reward_model = ImageReward-v1.0
+dino_model = dinov2_vitl14
+held_out_models = HPSv3, PickScore_v1, openai/clip-vit-large-patch14
+diversity_evaluators = dreamsim, lpips(alex), dinov2_vitl14
+dataset = yuvalkirstain/pickapic_v2 (split=train)
+
+[config]
+config_file = configs/pilot.yaml
+config_sha256 = 6796bcee8ee0ccef9436a76864c835b7fa0a94c3312141e9cb42f68183ac45e2
+
+[local_cpu_dev_env]
+python = 3.12.2
+torch = 2.8.0
+torchvision = 0.23.0
+numpy = 1.26.4
+scipy = 1.13.1
+pandas = 2.3.3
+pyarrow = 22.0.0
+pillow = 13.0.0
+safetensors = 0.6.2
+pyyaml = 6.0.3
+matplotlib = 3.9.2
+pytest = 7.4.4
+datasets = 4.4.2
+huggingface-hub = 1.12.0
+timm = 1.0.20
+
+[gpu_server_target_env]
+# Follow vendor/fmrg/install.sh -> conda env `fmrg_env` (Python 3.11, torch 2.5.1+cu121,
+# diffusers 0.34.0, transformers>=4.41.2, peft>=0.11.1, lpips 0.1.4, ImageReward),
+# then add `pip install dreamsim pyarrow pytest` and `pip install --no-deps -e .`.
+# If HPSv3 conflicts with `fmrg_env`, install `hpsv3` in a separate conda/venv and pass:
+#   python -m pilot evaluate --config configs/pilot.yaml --resume --hpsv3-python /path/to/hpsv3_env/bin/python
