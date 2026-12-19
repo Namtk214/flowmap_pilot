@@ -1,42 +1,64 @@
 # Flow Map Bo8 Pilot — Environment Lock
-# Generated on CPU-only development host (macOS, Python 3.12.2)
+# Verified on both local CPU (Gate G0) and remote NVIDIA A100-SXM4-40GB (Gate G1 & Gate G2)
 
 [upstream]
 fmrg_repo = https://github.com/jrrhuang/fmrg.git
 fmrg_commit = be485ba40f1d1c163b95ad61112aca6baa13ed22
 fmrg_lora_hf_repo = gabeguofanclub/flux-1-dev-flowmap-lsd
+fmrg_lora_revision = cb28310c38f6cf595973f7a09b13927978e35a1e
 fmrg_lora_512_file = 01-12-26/runs/res_512_steps_50k_rank_64_lr_1e-4/checkpoint-43000/pytorch_lora_weights.safetensors
-generator_model = black-forest-labs/FLUX.1-dev
+fmrg_lora_512_sha256 = 843627e2824e152efc7f3656667d061fb2ab7b9697233203ec1db456353564f8
+generator_model = black-forest-labs/FLUX.1-dev@45d95c497444bbaebe766e1528792fc9158c0c3a
 reward_model = ImageReward-v1.0
-dino_model = dinov2_vitl14
-held_out_models = HPSv3, PickScore_v1, openai/clip-vit-large-patch14
-diversity_evaluators = dreamsim, lpips(alex), dinov2_vitl14
-dataset = yuvalkirstain/pickapic_v2 (split=train)
+dino_model = facebookresearch/dinov2:dinov2_vitl14
+held_out_models = HPSv3 (hpsv3==1.0.0 / Qwen2-VL-7B), yuvalkirstain/PickScore_v1@a4e4367c6dfa7288a00c550414478f865b875800, openai/clip-vit-large-patch14@32bd64288804d66eefd0ccbe215aa642df71cc41
+diversity_evaluators = dreamsim==0.2.1, lpips==0.1.4 (alex), dinov2_vitl14
+dataset = Min-Jaewon/pickapic-v2@1c27174d0f (split=train, parquet column projection; mirror of Pick-a-Pic v2 train)
 
 [config]
 config_file = configs/pilot.yaml
 config_sha256 = 6796bcee8ee0ccef9436a76864c835b7fa0a94c3312141e9cb42f68183ac45e2
+manifest_first_prompt_id = d6703d02de31a945ec0351b9b459c160c73e29202c05b9ececa71ae79fa4bedb
+manifest_first_noise_sha256 = 46165af69341589e453d64bff677d62cac5ff6ee21c2b3dd358a77f4dc36d2b4
+winner_set_sha256 = c20fce69a6d1b56dd997ec29d30b55e81c569c1b545cae7c77b7b9fdad59b2c5
 
-[local_cpu_dev_env]
-python = 3.12.2
-torch = 2.8.0
-torchvision = 0.23.0
-numpy = 1.26.4
-scipy = 1.13.1
-pandas = 2.3.3
-pyarrow = 22.0.0
+[gpu_server_hardware]
+gpu = NVIDIA A100-SXM4-40GB (compute_capability=8.0, driver=595.91.07)
+system_ram_gib = 83
+os = Linux x86_64 (Vast.ai container)
+
+[gpu_venv_main_key_packages]
+# Full freeze stored in gpu_venv_main.freeze.txt
+python = 3.12.16
+torch = 2.5.1+cu124
+torchvision = 0.20.1+cu124
+triton = 3.1.0
+diffusers = 0.34.0
+transformers = 4.46.3
+accelerate = 1.12.0
+peft = 0.22.0
+timm = 1.0.11
+image-reward = 1.5
+fairscale = 0.4.13
+clip = 1.0
+open-clip-torch = 2.32.0
+dreamsim = 0.2.1
+lpips = 0.1.4
+numpy = 2.0.2
+scipy = 1.18.1
+pandas = 3.1.2
+pyarrow = 26.0.1
 pillow = 13.0.0
-safetensors = 0.6.2
-pyyaml = 6.0.3
-matplotlib = 3.9.2
-pytest = 7.4.4
-datasets = 4.4.2
-huggingface-hub = 1.12.0
-timm = 1.0.20
+safetensors = 0.8.0
+datasets = 5.0.1
+huggingface-hub = 0.36.2
+pytest = 9.2.0
 
-[gpu_server_target_env]
-# Follow vendor/fmrg/install.sh -> conda env `fmrg_env` (Python 3.11, torch 2.5.1+cu121,
-# diffusers 0.34.0, transformers>=4.41.2, peft>=0.11.1, lpips 0.1.4, ImageReward),
-# then add `pip install dreamsim pyarrow pytest` and `pip install --no-deps -e .`.
-# If HPSv3 conflicts with `fmrg_env`, install `hpsv3` in a separate conda/venv and pass:
-#   python -m pilot evaluate --config configs/pilot.yaml --resume --hpsv3-python /path/to/hpsv3_env/bin/python
+[gpu_venv_hpsv3_isolated]
+# Full freeze stored in gpu_venv_hpsv3.freeze.txt (invoked via --hpsv3-python /venv/hpsv3/bin/python)
+python = 3.12.16
+hpsv3 = 1.0.0
+transformers = 4.45.2
+qwen-vl-utils = 0.0.14
+peft = 0.19.1
+trl = 0.12.2

@@ -326,8 +326,9 @@ class HPSv3Evaluator:
                 "inf = HPSv3RewardInferencer(device=req['device'])\n"
                 "out = []\n"
                 "for p, pr in zip(req['paths'], req['prompts']):\n"
-                "    r = inf.reward([pr], [p])\n"
-                "    out.append(float(r[0][0].item()))\n"
+                "    r = inf.reward(image_paths=[p], prompts=[pr])\n"
+                "    val = r[0][0].item() if hasattr(r[0][0], 'item') else float(r[0][0])\n"
+                "    out.append(float(val))\n"
                 "print(json.dumps({'scores': out}))\n"
             )
             payload = json.dumps({"device": self.device, "paths": image_paths, "prompts": prompts})
@@ -338,13 +339,15 @@ class HPSv3Evaluator:
                 text=True,
                 check=True,
             )
-            return [float(x) for x in json.loads(proc.stdout.strip())["scores"]]
+            last_line = [ln for ln in proc.stdout.strip().splitlines() if ln.strip()][-1]
+            return [float(x) for x in json.loads(last_line)["scores"]]
 
         scores = []
         assert self.inferencer is not None
         for p, pr in zip(image_paths, prompts):
-            r = self.inferencer.reward([pr], [p])
-            scores.append(float(r[0][0].item()))
+            r = self.inferencer.reward(image_paths=[p], prompts=[pr])
+            val = r[0][0].item() if hasattr(r[0][0], "item") else float(r[0][0])
+            scores.append(float(val))
         return scores
 
 

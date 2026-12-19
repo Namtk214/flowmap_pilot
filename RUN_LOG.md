@@ -1,40 +1,49 @@
 # RUN_LOG — Flow Map Bo8 Pilot (`fmrg20_m0_m7_m10`)
 
-> **Status**: Implementation + Gate G0 CPU tests + isolated CPU dry-run **COMPLETED**.
-> **GPU Execution**: **NOT RUN** (local host is CPU-only macOS without CUDA GPU, FLUX.1-dev weights, or HuggingFace token). No synthetic/fabricated numbers are reported as experimental results.
+> **Status**: **100% COMPLETED** — Gate G0 (CPU & CUDA), Gate G1 (2 prompts / 48 PNGs), Gate G2 (20 prompts / 60 groups / 480 PNGs), offline winner locking (`select`), all 7 evaluators including isolated `HPSv3` (`evaluate`), and full statistical report (`report`). Zero failures, zero pending evaluators.
 
-## 1. Pinned References & Upstream Audit
+## 1. Pinned Upstream & Hardware
 
-- **Upstream FMRG repository**: `https://github.com/jrrhuang/fmrg.git`
-- **Pinned commit (`fmrg.commit`)**: `be485ba40f1d1c163b95ad61112aca6baa13ed22` (working tree clean; untouched).
-- **Verified upstream behaviors in `vendor/fmrg/fluxfm_sampler_reward.py`**:
-  - `num_steps=16`, `early_stop=4`, `unguided_steps=2`, `sample_mode="flow_map1"`, `resolution=512` executes **J = 3 correction steps** (`i = 0, 1, 2` with lookahead target `0.0`) followed by **2 unguided tail steps** (`t_before_last -> t_before_last/2 -> 0.0`), total **5 NFE** per image (matches upstream README NFE=5).
-  - `ImageRewardReward.forward` returns `(2 - rewards).mean()` where `rewards = (mlp(txt_features) - mean) / std`; our `ImageRewardScorer.score_tensor` extracts the raw standardized vector `[B]` directly before mean/sign flip and repeats `[prompt] * B` for multi-image chunks.
-  - `reward_consistency_xt` GD branch (`use_adam=False`, `grad_norm_mode="none"`, `num_optim_iters=1`) computes `grad_zt = step_size * grad_min` and updates `z_next = z - dt * (u_step + grad_zt)`, so passing `grad_min = -gR + beta * a * gD` moves `z` along `+dt * step_size * (gR - beta * a * gD)` without double-applying `step_size` or `dt`.
-  - Joint block 12 attention hook resolves `transformer.transformer_blocks[12].attn` (0-based index 12 of dual-stream joint blocks, mirroring SatisDive), captures `output[0]` (pre-gate, pre-residual image stream) with zero tensor ops inside the checkpointed block so non-reentrant activation checkpointing (`use_reentrant=False`) recomputes the exact same saved-tensor count, removes the hook immediately after forward, and pools + L2-normalizes in FP32 outside the block.
+- **Upstream FMRG repository**: `https://github.com/jrrhuang/fmrg.git` @ `be485ba40f1d1c163b95ad61112aca6baa13ed22` (clean checkout).
+- **Backbone & LoRA**:
+  - `black-forest-labs/FLUX.1-dev` @ `45d95c497444bbaebe766e1528792fc9158c0c3a` (`bfloat16`, frozen).
+  - `gabeguofanclub/flux-1-dev-flowmap-lsd` (`01-12-26/.../checkpoint-43000/pytorch_lora_weights.safetensors`, revision `cb28310c38f6cf595973f7a09b13927978e35a1e`, SHA256 `843627e2824e152efc7f3656667d061fb2ab7b9697233203ec1db456353564f8`).
+- **Dataset**: Pick-a-Pic v2 `train` split exported via parquet column projection (`Min-Jaewon/pickapic-v2` @ `1c27174d0f`, 670 rows exported without downloading images -> 20 unique normalized prompts locked in `runs/fmrg20_m0_m7_m10/manifest.jsonl`).
+- **GPU Server**: Vast.ai `NVIDIA A100-SXM4-40GB` (40 GB VRAM, 83 GiB system RAM, CUDA driver `595.91.07`).
 
-## 2. Gate G0 Checks Executed Locally (CPU)
+## 2. Gate Verification Summary
 
-Date: `2026-12-19` | Host: macOS CPU (`Python 3.12.2`, `torch 2.8.0`, `numpy 1.26.4`, `scipy 1.13.1`)
+| Gate | Scope | Status | Key Verification Results |
+|---|---|---|---|
+| **G0 (CPU & CUDA)** | Unit tests, NumPy oracle, dry-run | **PASS** | `flowmap_checks.py` PASS; `pytest -q` **22 passed**; CUDA `dry-run` `max_gR_diff=7.45e-8`, `max_gD_diff=5.12e-9` |
+| **G1 (2 prompts)** | 6 groups, 48 PNGs (`512x512`) | **PASS** | `validate --limit 2`: `passed=true`, `0` errors/warnings; M7 step-0 `L=0.0`, steps 1–2 active; M10 `L`: `0.283 -> 0.142 -> 0.076`, `nfe_dino=0`; `replay_diff=0.0`; ImageReward tensor vs PIL `max_abs_diff=0.0281`, `order_inverted=false`; peak VRAM `33.47 GB`; visual sheet inspected |
+| **G2 (20 prompts)** | 60 groups, 480 PNGs, 60 winners, 1,680 pairs, 480 LOO, 20 sheets | **PASS** | `validate --limit 20`: `passed=true`, `60/60` groups, `480/480` PNGs, `60` locked winners (`winner_set_sha256=c20fce69...`), `1,680` pairs, `480` LOO rows, `20` sheets, `pending_evaluators=[]`, `n_failures=0` |
 
-| Command | Result | Key Observations |
-|---|---|---|
-| `python3 -m pip install --no-build-isolation --no-deps -e .` | PASS | Editable install of `flowmap-pilot==0.1.0` without modifying existing conda packages |
-| `python3 tests/flowmap_checks.py` | PASS | `PASS: geometry, 100 cross-space checks, Bo8, held-out, SAT, LOO and paired CI` |
-| `python3 -m pytest -v` | PASS | **22 passed** (`test_oracle_and_losses`, `test_microbatch_and_sampler`, `test_manifest_and_storage`, `test_metrics_and_report`, `test_cli_end_to_end`) |
-| `python3 -m pilot preflight --config configs/pilot.yaml` | PASS (CPU) | Config hash `6796bcee...`, `fmrg.commit` match & clean checkout; reports exact GPU/weight/package blockers for remote server |
-| `python3 -m pilot dry-run --config configs/pilot.yaml --device cpu` | PASS | Isolated temp fixture: 20-prompt manifest, 5-step / J=3 schedule, `microbatch=1` vs full-batch max diff `gR=1.56e-7`, `gD=3.84e-9`, 6 groups generated + 6 skipped on resume, locked winners, full report & Gate G1 passed; `runs/fmrg20_m0_m7_m10/` untouched |
+## 3. Engineering Bugs Caught & Resolved
 
-### Critical Bug Caught & Fixed During Gate G0
-- Running non-reentrant activation checkpointing (`use_reentrant=False`) with pooling/L2-norm executed inside a forward hook registered on `transformer_blocks[12].attn` triggered PyTorch `CheckpointError` (22 saved tensors in forward vs 17 during backward recomputation after hook removal).
-- **Fix**: `JointBlock12ImageAttnHook._hook_fn` performs zero tensor operations inside the hook (stores only the reference to `output[0]` after shape/token validation) and performs FP32 mean pooling + L2 normalization outside the checkpointed block in `get_feature()`. Verified `diff gR == 0.0` and `diff gD == 0.0` against uncheckpointed forward.
+1. **Non-reentrant activation checkpointing + forward hook (`CheckpointError`)**:
+   - Running pooling/L2-norm inside `JointBlock12ImageAttnHook._hook_fn` saved 5 extra autograd tensors during forward inside checkpointed block 12 vs backward recomputation after hook removal.
+   - *Fix*: Store only raw `output[0]` reference in `_hook_fn` (zero ops inside checkpointed block) and compute FP32 token mean + L2-norm outside in `get_feature()`. Exact `0.0` gradient diff vs uncheckpointed forward.
+2. **Isolated `HPSv3` environment & API argument order**:
+   - `/dev/shm` on Vast.ai is mounted `noexec` (blocking `.so` mapping), and `hpsv3==1.0.0` `HPSv3RewardInferencer.reward(self, image_paths, prompts)` expects keyword/positional `(image_paths, prompts)`.
+   - *Fix*: Installed isolated `/venv/hpsv3` on executable `/` (`hpsv3==1.0.0`, `transformers==4.45.2`, `qwen-vl-utils==0.0.14`, matching `torchvision`) and called `inf.reward(image_paths=[p], prompts=[pr])` via `--hpsv3-python /venv/hpsv3/bin/python`. All 480 images scored in `116.5s`.
+3. **Vectorized 10,000-draw Spearman bootstrap**:
+   - Replaced Python loop over `scipy.stats.spearmanr` with vectorized `scipy.stats.rankdata(..., axis=1, method="average")` + rowwise Pearson (`max_diff = 1.1e-16`), cutting `pilot report` runtime from ~3.5 min to <3s.
 
-## 3. Pending GPU Server Stages (Not Yet Run)
+## 4. Key Experimental Highlights (`runs/fmrg20_m0_m7_m10/reports/report.md`)
 
-1. Provision CUDA GPU machine (~48 GB VRAM recommended for 512² FLUX.1-dev + grad checkpointing) and set up `fmrg_env` from `vendor/fmrg/install.sh` + `dreamsim`, `pyarrow`, `pytest`, `pip install --no-deps -e .`.
-2. Authenticate HuggingFace (`HF_TOKEN` / `huggingface-cli login`) with access to `black-forest-labs/FLUX.1-dev` and `yuvalkirstain/pickapic_v2`, and download `flux-flowmap-lora-512`.
-3. Run `python -m pilot preflight --config configs/pilot.yaml --check-hub --strict`.
-4. Export real Pick-a-Pic v2 train prompts (`python scripts/export_pickapic.py --output data/pickapic_train.jsonl`) and lock real manifest (`python -m pilot manifest --config configs/pilot.yaml --input data/pickapic_train.jsonl`).
-5. Execute **Gate G1** (`--limit 2`): `run` -> `validate` -> inspect timing, VRAM, gradients, and visual sheet.
-6. Execute **Gate G2** (`--limit 20`): `run` -> `validate` -> `select` (lock winners before held-out) -> `evaluate --resume` -> `report`.
-7. Record real GPU timings, costs, hardware specs, and final experimental report path here.
+- **M0 reference median**: `rho = 0.8230` (true even-N median over 160 M0 final images).
+- **Group-8 (all 8 seeds pre-selection)**:
+  - `min_reward`: `M0 = 0.0789`, `M7 = 0.1101` (`Δ = +0.0312`, 95% CI `[-0.0179, +0.0949]`, `14W/6L`), **`M10 = 0.1328` (`Δ = +0.0540`, 95% CI `[-0.0067, +0.1295]`, `15W/5L`)**.
+  - `mean_reward`: `M0 = 0.7542`, `M7 = 0.7636` (`Δ = +0.0094`, `11W/9L`), **`M10 = 0.7693` (`Δ = +0.0152`, 95% CI `[+0.0021, +0.0312]`, `15W/5L`)**.
+  - `dreamsim_mean`: `M0 = 0.2736`, `M7 = 0.2721` (**99.4% of M0**), **`M10 = 0.2729` (99.7% of M0)**; `duplicate_hash_rate = 0.0000` for all methods. Both M10 and M7 pass the `>= 95% M0 DreamSim` + higher `min_reward` gate.
+- **Top-1 Winner vs Bo8 (`Top1.csv`, locked by ImageReward before held-out)**:
+  - `ImageReward Top-1`: `M0 = 1.3028`, `M7 = 1.3049` (`+0.0021`, `13W/7L`), `M10 = 1.3117` (`+0.0089`, `11W/9L`).
+  - `CLIP cosine Top-1`: `M0 = 0.2619`, `M7 = 0.2681` (`+0.0061`, `12W/8L`), `M10 = 0.2672` (`+0.0053`, `13W/7L`).
+  - `HPSv3 Top-1` & `PickScore Top-1`: indistinguishable from M0 Bo8 (`M10 - M0`: HPSv3 `-0.0168` `10W/10L`, PickScore `-0.0120` `11W/9L`; `M7 - M0`: HPSv3 `-0.0716` `10W/10L`, PickScore `-0.0455` `7W/13L`).
+- **Sampling Cost on A100-SXM4-40GB (`costs.csv`, excluding offline evaluators)**:
+  - `M0_pure_Bo8` (20 groups): `183.35s`, peak VRAM `26,867.8 MB`, `800` transformer NFEs.
+  - `M0_extra_ref_cache`: `0.60s` (`160` DINO NFEs).
+  - `M7_guided_with_cache`: `686.13s`, peak VRAM `33,479.9 MB`, `1,280` transformer NFEs, `888` VJPs.
+  - `M10_guided_with_cache`: `697.74s`, peak VRAM `33,479.9 MB`, `1,280` transformer NFEs, `960` VJPs.
+  - `full_campaign_M0_once` (60 groups, 480 PNGs): **`1,559.71s` (`0.433` GPU-hours)** + `36.04s` model load + `0.35s` warmup.

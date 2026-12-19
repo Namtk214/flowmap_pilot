@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
-from scipy.stats import spearmanr
+from scipy.stats import rankdata, spearmanr
 
 
 def compute_true_median(values: Sequence[float]) -> float:
@@ -262,15 +262,20 @@ def bootstrap_spearman(
         }
 
     idx = indices if (indices is not None and indices.shape[1] == n) else make_bootstrap_indices(n, draws, seed)
-    boot_vals = np.empty(idx.shape[0], dtype=np.float64)
-    for b_i in range(idx.shape[0]):
-        sel = idx[b_i]
-        xb = xa[sel]
-        yb = ya[sel]
-        if np.ptp(xb) == 0.0 or np.ptp(yb) == 0.0:
-            boot_vals[b_i] = np.nan
-        else:
-            boot_vals[b_i] = float(spearmanr(xb, yb).statistic)
+    xb = xa[idx]
+    yb = ya[idx]
+    non_const = (np.ptp(xb, axis=1) > 0.0) & (np.ptp(yb, axis=1) > 0.0)
+    rx = rankdata(xb, axis=1, method="average")
+    ry = rankdata(yb, axis=1, method="average")
+    rx_c = rx - rx.mean(axis=1, keepdims=True)
+    ry_c = ry - ry.mean(axis=1, keepdims=True)
+    denom = np.sqrt((rx_c * rx_c).sum(axis=1) * (ry_c * ry_c).sum(axis=1))
+    valid_rows = non_const & (denom > 0.0)
+    boot_vals = np.where(
+        valid_rows,
+        (rx_c * ry_c).sum(axis=1) / np.where(valid_rows, denom, 1.0),
+        np.nan,
+    )
 
     finite_boot = boot_vals[np.isfinite(boot_vals)]
     if finite_boot.size > 0:
