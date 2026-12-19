@@ -231,3 +231,64 @@ def test_m0_matches_unguided_sampler_and_m7_m10_step_invariants(tmp_path: Path):
     with torch.no_grad():
         img_pure = adapter.decode_latents(z_pure)
     assert torch.allclose(g_b0.images_rgb01, img_pure, atol=1e-5)
+
+
+def test_grad_norm_mode_normalize_matches_upstream_fmrg(tmp_path: Path):
+    """Verify grad_norm_mode='normalize' rescales per-particle grad to ||u_step|| and matches upstream FMRG-J when beta=0."""
+    cfg = load_config(Path(__file__).parent.parent / "configs" / "pilot_norm.yaml")
+    cfg = copy.deepcopy(cfg)
+    cfg["generator"]["resolution"] = 64
+    cfg["generator"]["dtype"] = "float32"
+    cfg["generator"]["microbatch"] = 2
+    cfg["loss"]["beta"] = 0.0
+
+    adapter = MockFluxFlowMapAdapter(resolution=64, hidden_dim=32, device="cpu")
+    reward_scorer = MockImageRewardScorer(device="cpu")
+    dino = MockDINOv2Extractor(feature_dim=64, crop_size=32, device="cpu")
+
+    in_jsonl = tmp_path / "prompts.jsonl"
+    atomic_write_jsonl(in_jsonl, [{"source_id": f"s{i:02d}", "prompt": f"Norm test prompt {i}"} for i in range(20)])
+    run_dir = tmp_path / "run_norm"
+    _, rows = build_manifest(cfg, in_jsonl, run_dir_override=run_dir, latent_shape=adapter.latent_shape_unpacked)
+    row0 = rows[0]
+
+    m0 = run_m0_prompt(cfg, adapter, dino, row0, run_dir, resume=False)
+    g_norm = run_guided_prompt("M10", cfg, adapter, reward_scorer, m0.ref_cache, row0, run_dir, resume=False)
+
+    # Reference upstream FMRG-J loop with grad_norm_mode='normalize', use_adam=False, num_optim_iters=1
+    z_ref = load_prompt_noise(run_dir, row0["prompt_id"], row0["noise_sha256"]).clone()
+    ps = adapter.get_prompt_state(row0["prompt"])
+    sched = adapter.get_schedule(cfg["generator"])
+    step_size = float(cfg["generator"]["step_size"])
+
+    for st in sched:
+        if st.is_correction:
+            z_in = z_ref.detach().clone().requires_grad_(True)
+            out = adapter.predict_lookahead_and_hidden(z_in, st.t_cur, st.target_of_lookahead, ps, capture_hidden=False)
+            img = adapter.decode_latents(out.zhat)
+            r = reward_scorer.score_tensor(img, row0["prompt"])
+            grad = torch.autograd.grad((2.0 - r).sum(), z_in)[0]
+            vel_norm = torch.linalg.vector_norm(out.velocity.detach(), dim=(1, 2, 3), keepdim=True)
+            g_n = torch.linalg.vector_norm(grad, dim=(1, 2, 3), keepdim=True)
+            grad_scaled = grad / (g_n + 1e-8) * vel_norm
+            grad_zt = step_size * grad_scaled
+            z_ref = (z_ref.detach() - st.dt * (out.velocity.detach() + grad_zt)).detach()
+        else:
+            with torch.no_grad():
+                out = adapter.predict_lookahead_and_hidden(z_ref, st.t_cur, st.target_of_lookahead, ps, capture_hidden=False)
+                z_ref = z_ref - st.dt * out.velocity
+
+    with torch.no_grad():
+        img_ref = adapter.decode_latents(z_ref)
+    assert torch.allclose(g_norm.images_rgb01, img_ref, atol=1e-5)
+
+    # Verify normalized update norm is substantially larger than unnormalized ('none')
+    cfg_none = copy.deepcopy(cfg)
+    cfg_none["generator"]["grad_norm_mode"] = "none"
+    run_dir_none = tmp_path / "run_none"
+    _, rows_none = build_manifest(cfg_none, in_jsonl, run_dir_override=run_dir_none, latent_shape=adapter.latent_shape_unpacked)
+    m0_none = run_m0_prompt(cfg_none, adapter, dino, rows_none[0], run_dir_none, resume=False)
+    g_none = run_guided_prompt("M10", cfg_none, adapter, reward_scorer, m0_none.ref_cache, rows_none[0], run_dir_none, resume=False)
+    upd_norm = [s["norm_update"] for s in g_norm.step_logs if s["is_correction"]][0]
+    upd_none = [s["norm_update"] for s in g_none.step_logs if s["is_correction"]][0]
+    assert upd_norm > 5.0 * upd_none

@@ -64,6 +64,10 @@ def validate_config(cfg: Dict[str, Any]) -> None:
         raise ValueError(f"Unsupported sample_mode: {gen.get('sample_mode')}")
     if gen.get("grad_mode") != "jac":
         raise ValueError(f"Pilot requires grad_mode == 'jac', got {gen.get('grad_mode')}")
+    if gen.get("grad_norm_mode", "none") not in ("none", "normalize"):
+        raise ValueError(
+            f"Unsupported grad_norm_mode: {gen.get('grad_norm_mode')!r}; expected 'none' or 'normalize'"
+        )
     if int(gen.get("warmup_steps", 0)) != 0 or int(gen.get("warmup_particles", 1)) != 1:
         raise ValueError("Pilot locks warmup_steps=0 and warmup_particles=1")
     mb = int(gen.get("microbatch", 1))

@@ -592,8 +592,8 @@ def run_guided_prompt(
     eps = float(loss_cfg["eps"])
     loss_gate = float(loss_cfg["loss_gate"])
 
-    if grad_norm_mode != "none":
-        raise ValueError(f"Locked pilot requires grad_norm_mode == 'none', got {grad_norm_mode!r}")
+    if grad_norm_mode not in ("none", "normalize"):
+        raise ValueError(f"Unsupported grad_norm_mode: {grad_norm_mode!r}; expected 'none' or 'normalize'")
 
     group_fp = method_fingerprint(cfg, method, prompt_id, prompt_text, noise_sha, extra=extra_fingerprint_meta)
     if resume and verify_group_done(
@@ -687,12 +687,27 @@ def run_guided_prompt(
             if comb.diversity_active:
                 active_diversity_steps += 1
 
-            # Exact FMRG-J GD update:
-            #   grad_zt = step_size * (-gR + beta * a * gD)
+            # Exact FMRG-J GD update (matching vendor/fmrg/fluxfm_sampler_reward.py):
+            #   grad_dir = -gR + beta * a * gD
+            #   if grad_norm_mode == "normalize":
+            #       grad_dir = (grad_dir / (||grad_dir||_sample + 1e-8)) * ||u_step||_sample
+            #   grad_zt = step_size * grad_dir
             #   guided_velocity = u_step.detach() + grad_zt
-            #   z_next = z - dt * guided_velocity = z - dt * u_step + dt * step_size * (gR - beta * a * gD)
-            grad_zt = step_size * comb.g_min.to(device=z.device, dtype=z.dtype)
-            guided_velocity = res["u_step"].detach() + grad_zt
+            #   z_next = z - dt * guided_velocity
+            u_det = res["u_step"].detach()
+            grad_dir = comb.g_min.to(device=z.device, dtype=torch.float32)
+            if grad_norm_mode == "normalize":
+                spatial_dims = tuple(range(1, grad_dir.ndim))
+                g_norm = torch.linalg.vector_norm(grad_dir, dim=spatial_dims, keepdim=True)
+                u_norm = torch.linalg.vector_norm(u_det.float(), dim=spatial_dims, keepdim=True)
+                grad_dir = torch.where(
+                    g_norm > eps,
+                    grad_dir / (g_norm + 1e-8) * u_norm,
+                    torch.zeros_like(grad_dir),
+                )
+
+            grad_zt = (step_size * grad_dir).to(device=z.device, dtype=z.dtype)
+            guided_velocity = u_det + grad_zt
             z_next = (z.detach() - step.dt * guided_velocity).detach().to(dtype=adapter.dtype)
 
             nan_count = int((~torch.isfinite(z_next)).sum().item())
