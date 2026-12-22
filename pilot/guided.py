@@ -819,6 +819,290 @@ def run_guided_prompt(
     )
 
 
+def compute_reward_only_step_gradients(
+    adapter: BaseFlowMapAdapter,
+    reward_scorer: BaseRewardScorer,
+    z: torch.Tensor,
+    step: StepSpec,
+    prompt_state: PromptState,
+    guidance_scale: float,
+    microbatch: int,
+    sample_mode: str,
+) -> Dict[str, Any]:
+    """Single-pass per-particle FMRG-J reward gradient (M1: no hidden hook, no Pass-1 replay, 1 VJP/particle)."""
+    k = int(z.shape[0])
+    z_frozen = z.detach()
+    nfe_transformer = 0
+    nfe_decoder = 0
+    nfe_reward = 0
+    vjp_count = 0
+
+    gR_chunks: List[torch.Tensor] = []
+    r_chunks: List[torch.Tensor] = []
+    u_chunks: List[torch.Tensor] = []
+
+    for s0 in range(0, k, microbatch):
+        s1 = min(k, s0 + microbatch)
+        z_chunk = z_frozen[s0:s1].detach().clone().requires_grad_(True)
+        out = adapter.predict_lookahead_and_hidden(
+            z=z_chunk,
+            t_cur=step.t_cur,
+            t_next_target=step.target_of_lookahead,
+            prompt_state=prompt_state,
+            guidance_scale=guidance_scale,
+            capture_hidden=False,
+            require_grad=True,
+        )
+        nfe_transformer += s1 - s0
+
+        img_chunk = adapter.decode_latents(out.zhat)
+        nfe_decoder += s1 - s0
+        r_chunk = reward_scorer.score_tensor(img_chunk, prompt_state.prompt)
+        nfe_reward += s1 - s0
+
+        gR_c = torch.autograd.grad(r_chunk.sum(), z_chunk, retain_graph=False)[0].detach()
+        vjp_count += s1 - s0
+
+        gR_chunks.append(gR_c)
+        r_chunks.append(r_chunk.detach().float())
+        u_chunks.append(out.velocity.detach())
+
+    gR = torch.cat(gR_chunks, dim=0)
+    rewards_det = torch.cat(r_chunks, dim=0)
+    u_lookahead = torch.cat(u_chunks, dim=0)
+
+    if sample_mode == "flow_map2":
+        u_step_chunks = []
+        with torch.no_grad():
+            for s0 in range(0, k, microbatch):
+                s1 = min(k, s0 + microbatch)
+                out_s = adapter.predict_lookahead_and_hidden(
+                    z=z_frozen[s0:s1],
+                    t_cur=step.t_cur,
+                    t_next_target=step.t_next_solver,
+                    prompt_state=prompt_state,
+                    guidance_scale=guidance_scale,
+                    capture_hidden=False,
+                    require_grad=False,
+                )
+                u_step_chunks.append(out_s.velocity.detach())
+                nfe_transformer += s1 - s0
+        u_step = torch.cat(u_step_chunks, dim=0)
+    else:
+        u_step = u_lookahead
+
+    return {
+        "gR": gR,
+        "u_step": u_step,
+        "rewards": rewards_det,
+        "nfe_transformer": nfe_transformer,
+        "nfe_decoder": nfe_decoder,
+        "nfe_reward": nfe_reward,
+        "vjp_count": vjp_count,
+    }
+
+
+def run_reward_guided_prompt(
+    cfg: Dict[str, Any],
+    adapter: BaseFlowMapAdapter,
+    reward_scorer: BaseRewardScorer,
+    prompt_row: Dict[str, Any],
+    run_dir: Path,
+    resume: bool = True,
+    extra_fingerprint_meta: Optional[Dict[str, Any]] = None,
+) -> GroupRunResult:
+    """Execute M1 (pure FMRG-J Reward-Guided Best-of-K, independent particles, no M0 ref cache needed)."""
+    method = "M1"
+    gen_cfg = cfg["generator"]
+    loss_cfg = cfg["loss"]
+    prompt_id = str(prompt_row["prompt_id"])
+    prompt_text = str(prompt_row["prompt"])
+    seeds = [int(s) for s in prompt_row["seeds"]]
+    noise_sha = str(prompt_row["noise_sha256"])
+    k = len(seeds)
+
+    microbatch = int(gen_cfg["microbatch"])
+    guidance_scale = float(gen_cfg["guidance_scale"])
+    step_size = float(gen_cfg["step_size"])
+    sample_mode = str(gen_cfg["sample_mode"])
+    grad_norm_mode = str(gen_cfg["grad_norm_mode"])
+    grad_checkpointing = bool(gen_cfg.get("grad_checkpointing", True))
+    eps = float(loss_cfg["eps"])
+
+    if grad_norm_mode not in ("none", "normalize"):
+        raise ValueError(f"Unsupported grad_norm_mode: {grad_norm_mode!r}; expected 'none' or 'normalize'")
+
+    group_fp = method_fingerprint(cfg, method, prompt_id, prompt_text, noise_sha, extra=extra_fingerprint_meta)
+    if resume and verify_group_done(
+        run_dir, method, prompt_id, group_fp, k=k, expected_noise_sha256=noise_sha
+    ):
+        return GroupRunResult(
+            method=method,
+            prompt_id=prompt_id,
+            skipped=True,
+            images_rgb01=None,
+            step_logs=[],
+            cost_summary={"skipped_resumed": True},
+        )
+
+    z0_f32 = load_prompt_noise(run_dir, prompt_id, expected_noise_sha256=noise_sha)
+    z = z0_f32.to(device=adapter.device, dtype=adapter.dtype).clone()
+    prompt_state = adapter.get_prompt_state(prompt_text)
+
+    schedule = adapter.get_schedule(gen_cfg)
+    corr_steps = [s for s in schedule if s.is_correction]
+    tail_steps = [s for s in schedule if s.is_tail]
+
+    adapter.set_grad_checkpointing(grad_checkpointing)
+    _reset_peak_memory(adapter.device)
+    _sync_device(adapter.device)
+    t_start = time.perf_counter()
+
+    step_logs: List[Dict[str, Any]] = []
+    tot_nfe_transformer = 0
+    tot_nfe_decoder = 0
+    tot_nfe_reward = 0
+    tot_vjp = 0
+
+    for step in corr_steps:
+        assert step.correction_idx is not None
+        j = step.correction_idx
+        _sync_device(adapter.device)
+        t_step0 = time.perf_counter()
+
+        res = compute_reward_only_step_gradients(
+            adapter=adapter,
+            reward_scorer=reward_scorer,
+            z=z,
+            step=step,
+            prompt_state=prompt_state,
+            guidance_scale=guidance_scale,
+            microbatch=microbatch,
+            sample_mode=sample_mode,
+        )
+        gR_f = res["gR"].detach().float()
+        if not torch.isfinite(gR_f).all():
+            raise FloatingPointError(f"Non-finite values in M1 reward gradient gR at step j={j}")
+
+        rms_gR = float(torch.sqrt(gR_f.square().mean()).item())
+        norm_gR = float(torch.linalg.vector_norm(gR_f).item())
+
+        u_det = res["u_step"].detach()
+        grad_dir = (-gR_f).to(device=z.device, dtype=torch.float32)
+        if grad_norm_mode == "normalize":
+            spatial_dims = tuple(range(1, grad_dir.ndim))
+            g_norm = torch.linalg.vector_norm(grad_dir, dim=spatial_dims, keepdim=True)
+            u_norm = torch.linalg.vector_norm(u_det.float(), dim=spatial_dims, keepdim=True)
+            grad_dir = torch.where(
+                g_norm > eps,
+                grad_dir / (g_norm + 1e-8) * u_norm,
+                torch.zeros_like(grad_dir),
+            )
+
+        grad_zt = (step_size * grad_dir).to(device=z.device, dtype=z.dtype)
+        guided_velocity = u_det + grad_zt
+        z_next = (z.detach() - step.dt * guided_velocity).detach().to(dtype=adapter.dtype)
+
+        nan_count = int((~torch.isfinite(z_next)).sum().item())
+        if nan_count > 0:
+            raise FloatingPointError(f"Non-finite latent after M1 step j={j} (nan_count={nan_count})")
+
+        norm_update = float(torch.linalg.vector_norm((step.dt * grad_zt).float()).item())
+        z = z_next
+
+        tot_nfe_transformer += int(res["nfe_transformer"])
+        tot_nfe_decoder += int(res["nfe_decoder"])
+        tot_nfe_reward += int(res["nfe_reward"])
+        tot_vjp += int(res["vjp_count"])
+
+        _sync_device(adapter.device)
+        step_logs.append(
+            {
+                "j": j,
+                "step_index": step.step_index,
+                "t_cur": step.t_cur,
+                "t_next_solver": step.t_next_solver,
+                "target_of_lookahead": step.target_of_lookahead,
+                "is_correction": True,
+                "is_tail": False,
+                "L_raw": 0.0,
+                "L": 0.0,
+                "r": [float(v) for v in res["rewards"].cpu().tolist()],
+                "rms_gR": rms_gR,
+                "rms_gD": 0.0,
+                "a": 0.0,
+                "diversity_active": False,
+                "norm_gR": norm_gR,
+                "norm_combined": norm_gR,
+                "norm_ratio": 1.0,
+                "cosine_gR_neg_gD": None,
+                "norm_update": norm_update,
+                "vjp_count": int(res["vjp_count"]),
+                "nfe_transformer": int(res["nfe_transformer"]),
+                "nfe_decoder": int(res["nfe_decoder"]),
+                "nfe_reward": int(res["nfe_reward"]),
+                "nan_count": nan_count,
+                "peak_memory_mb": _peak_memory_mb(adapter.device),
+                "seconds": round(time.perf_counter() - t_step0, 6),
+            }
+        )
+
+    z_final, tail_logs, tail_nfe = _run_tail_steps(
+        adapter=adapter,
+        z=z,
+        tail_steps=tail_steps,
+        prompt_state=prompt_state,
+        guidance_scale=guidance_scale,
+        microbatch=microbatch,
+    )
+    step_logs.extend(tail_logs)
+    tot_nfe_transformer += tail_nfe
+
+    images_rgb01, dec_nfe = _decode_final_images(adapter, z_final, microbatch=microbatch)
+    tot_nfe_decoder += dec_nfe
+    _sync_device(adapter.device)
+    wall_seconds = time.perf_counter() - t_start
+
+    img_dir = group_image_dir(run_dir, method, prompt_id)
+    for slot in range(k):
+        atomic_write_png(img_dir / f"{slot}.png", images_rgb01[slot])
+
+    atomic_write_jsonl(group_steps_path(run_dir, method, prompt_id), step_logs)
+    cost_summary = {
+        "method": method,
+        "prompt_id": prompt_id,
+        "wall_seconds": round(wall_seconds, 6),
+        "peak_memory_mb": _peak_memory_mb(adapter.device),
+        "nfe_transformer": int(tot_nfe_transformer),
+        "nfe_decoder": int(tot_nfe_decoder),
+        "nfe_dino": 0,
+        "nfe_reward": int(tot_nfe_reward),
+        "vjp_count": int(tot_vjp),
+        "J": len(corr_steps),
+        "active_diversity_steps": 0,
+        "microbatch": microbatch,
+    }
+    write_group_done(
+        run_dir=run_dir,
+        method=method,
+        prompt_id=prompt_id,
+        fingerprint=group_fp,
+        seeds=seeds,
+        noise_sha256=noise_sha,
+        cost_summary=cost_summary,
+        extra={"reward_only": True},
+    )
+
+    return GroupRunResult(
+        method=method,
+        prompt_id=prompt_id,
+        skipped=False,
+        images_rgb01=images_rgb01,
+        step_logs=step_logs,
+        cost_summary=cost_summary,
+    )
+
+
 def run_pilot_generation(
     cfg: Dict[str, Any],
     adapter: BaseFlowMapAdapter,
@@ -889,6 +1173,23 @@ def run_pilot_generation(
                 record_group_failure(run_dir, "M0", pid, seeds, exc, stage="run")
                 summary["failed"].append(("M0", pid, f"{type(exc).__name__}: {exc}"))
                 continue  # Cannot run M7/M10 for this prompt without M0 reference cache.
+
+        # M1 (pure FMRG reward-guided Bo8) runs independently without M0 reference cache.
+        if "M1" in methods:
+            try:
+                m1_res = run_reward_guided_prompt(
+                    cfg=cfg,
+                    adapter=adapter,
+                    reward_scorer=reward_scorer,
+                    prompt_row=row,
+                    run_dir=run_dir,
+                    resume=resume,
+                    extra_fingerprint_meta=extra_fingerprint_meta,
+                )
+                (summary["skipped"] if m1_res.skipped else summary["completed"]).append(("M1", pid))
+            except Exception as exc:
+                record_group_failure(run_dir, "M1", pid, seeds, exc, stage="run")
+                summary["failed"].append(("M1", pid, f"{type(exc).__name__}: {exc}"))
 
         for guided_m in [m for m in methods if m in ("M7", "M10")]:
             assert ref_cache is not None

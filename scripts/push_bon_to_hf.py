@@ -38,12 +38,17 @@ def _get_token(arg_token: Optional[str]) -> str:
     return tok
 
 
-def _collect_local_m0_pngs(run_dir: Path, target_n: Optional[int] = None) -> List[tuple[str, int, Path]]:
-    """Return list of (prompt_id, slot, path) for all local M0 PNGs (base + optional bon<N>)."""
+def _collect_local_method_pngs(
+    run_dir: Path,
+    method: str = "M0",
+    target_n: Optional[int] = None,
+    ext_prefix: str = "bon",
+) -> List[tuple[str, int, Path]]:
+    """Return list of (prompt_id, slot, path) for all local PNGs of `method` (base + optional ext<N>)."""
     found: Dict[tuple[str, int], Path] = {}
-    base_m0_dir = run_dir / "images" / "M0"
-    if base_m0_dir.exists():
-        for pid_dir in sorted(base_m0_dir.iterdir()):
+    base_dir = run_dir / "images" / method
+    if base_dir.exists():
+        for pid_dir in sorted(base_dir.iterdir()):
             if not pid_dir.is_dir():
                 continue
             for p in sorted(pid_dir.glob("*.png")):
@@ -52,14 +57,16 @@ def _collect_local_m0_pngs(run_dir: Path, target_n: Optional[int] = None) -> Lis
 
     bon_dirs: List[Path] = []
     if target_n is not None:
-        cand = run_dir / f"bon{target_n}" / "images" / "M0"
-        if cand.exists():
-            bon_dirs.append(cand)
-    else:
-        for bd in sorted(run_dir.glob("bon*")):
-            cand = bd / "images" / "M0"
-            if cand.exists():
+        for pref in (ext_prefix, "bon", "rgbon"):
+            cand = run_dir / f"{pref}{target_n}" / "images" / method
+            if cand.exists() and cand not in bon_dirs:
                 bon_dirs.append(cand)
+    else:
+        for pat in (f"{ext_prefix}*", "bon*", "rgbon*"):
+            for bd in sorted(run_dir.glob(pat)):
+                cand = bd / "images" / method
+                if cand.exists() and cand not in bon_dirs:
+                    bon_dirs.append(cand)
 
     for bdir in bon_dirs:
         for pid_dir in sorted(bdir.iterdir()):
@@ -79,9 +86,12 @@ def cmd_push(args: argparse.Namespace) -> Dict[str, Any]:
     path_in_repo = str(args.path_in_repo).strip("/")
     target_n = int(args.target_n) if args.target_n is not None else None
 
-    png_items = _collect_local_m0_pngs(run_dir, target_n=target_n)
+    method = str(getattr(args, "method", "M0")).upper()
+    m_low = method.lower()
+    ext_prefix = "rgbon" if method == "M1" else "bon"
+    png_items = _collect_local_method_pngs(run_dir, method=method, target_n=target_n, ext_prefix=ext_prefix)
     if not png_items:
-        raise RuntimeError(f"No M0 PNG images found under {run_dir}")
+        raise RuntimeError(f"No {method} PNG images found under {run_dir}")
 
     manifest_path = run_dir / "manifest.jsonl"
     prompt_map: Dict[str, str] = {}
@@ -91,15 +101,15 @@ def cmd_push(args: argparse.Namespace) -> Dict[str, Any]:
                 r = json.loads(ln)
                 prompt_map[str(r["prompt_id"])] = str(r["prompt"])
 
-    # Determine which M0 candidates table to export (prefer merged_m0_<N>.parquet if present)
-    bon_dir = (run_dir / f"bon{target_n}") if target_n is not None else None
-    if bon_dir is None:
-        bon_cands = sorted(run_dir.glob("bon*"))
+    # Determine which candidates table to export (prefer merged_<m>_<N>.parquet if present)
+    bon_dir = (run_dir / f"{ext_prefix}{target_n}") if target_n is not None else None
+    if bon_dir is None or not bon_dir.exists():
+        bon_cands = sorted(run_dir.glob(f"{ext_prefix}*"))
         bon_dir = bon_cands[-1] if bon_cands else None
 
     merged_cand_path: Optional[Path] = None
     if bon_dir is not None:
-        m_files = sorted(bon_dir.glob("merged_m0_*.parquet"))
+        m_files = sorted(bon_dir.glob(f"merged_{m_low}_*.parquet")) + sorted(bon_dir.glob(f"candidates_{m_low}_*.parquet"))
         if m_files:
             merged_cand_path = m_files[-1]
 
@@ -107,7 +117,7 @@ def cmd_push(args: argparse.Namespace) -> Dict[str, Any]:
         cand_m0 = pd.read_parquet(merged_cand_path)
     elif (run_dir / "candidates.parquet").exists():
         cdf = pd.read_parquet(run_dir / "candidates.parquet")
-        cand_m0 = cdf[cdf["method"] == "M0"].copy()
+        cand_m0 = cdf[cdf["method"] == method].copy()
     else:
         cand_m0 = pd.DataFrame()
 
@@ -136,27 +146,29 @@ def cmd_push(args: argparse.Namespace) -> Dict[str, Any]:
                 shutil.copy2(src_p, dst_p)
             expected_relpaths.append(f"{path_in_repo}/images/{pid}/{slot}.png")
 
-        # Stage metadata (strictly M0 / Best-of-N)
+        # Stage metadata (strictly selected method)
         if manifest_path.exists():
             shutil.copy2(manifest_path, meta_stage / "manifest.jsonl")
         if not cand_m0.empty:
-            cand_m0.to_parquet(meta_stage / "candidates_m0.parquet", index=False)
-            cand_m0.to_csv(meta_stage / "candidates_m0.csv", index=False)
+            cand_m0.to_parquet(meta_stage / f"candidates_{m_low}.parquet", index=False)
+            cand_m0.to_csv(meta_stage / f"candidates_{m_low}.csv", index=False)
 
         pairs_path = run_dir / "pairs.parquet"
         if pairs_path.exists():
             pdf = pd.read_parquet(pairs_path)
-            pdf_m0 = pdf[pdf["method"] == "M0"].copy()
-            pdf_m0.to_parquet(meta_stage / "pairs_m0.parquet", index=False)
+            pdf_m0 = pdf[pdf["method"] == method].copy()
+            if not pdf_m0.empty:
+                pdf_m0.to_parquet(meta_stage / f"pairs_{m_low}.parquet", index=False)
 
         winners_path = run_dir / "winners.jsonl"
         if winners_path.exists():
             w_m0 = [
                 ln
                 for ln in winners_path.read_text(encoding="utf-8").splitlines()
-                if ln.strip() and json.loads(ln).get("method") == "M0"
+                if ln.strip() and json.loads(ln).get("method") == method
             ]
-            (meta_stage / "winners_m0.jsonl").write_text("\n".join(w_m0) + ("\n" if w_m0 else ""), encoding="utf-8")
+            if w_m0:
+                (meta_stage / f"winners_{m_low}.jsonl").write_text("\n".join(w_m0) + "\n", encoding="utf-8")
 
         costs_path = run_dir / "reports" / "costs.csv"
         if costs_path.exists():
@@ -167,18 +179,22 @@ def cmd_push(args: argparse.Namespace) -> Dict[str, Any]:
                 shutil.copy2(extra, meta_stage / extra.name)
             bon_rep = bon_dir / "reports"
             if bon_rep.exists():
-                shutil.copytree(bon_rep, meta_stage / "bon_reports")
+                shutil.copytree(bon_rep, meta_stage / f"{ext_prefix}_reports")
 
         max_slot = max(slot for _, slot, _ in png_items)
         n_prompts = len({pid for pid, _, _ in png_items})
+        method_desc = (
+            "unguided 5-NFE FLUX.1-dev + FlowMap LoRA, `CFG=3.5`"
+            if method == "M0"
+            else "reward-guided FMRG-J (ImageReward-v1.0, 1 VJP/particle/step, no diversity term) on FLUX.1-dev + FlowMap LoRA"
+        )
         readme = (
-            f"# Best-of-N (`M0` Unguided FLUX.1-dev FlowMap) — `{path_in_repo}`\n\n"
+            f"# Best-of-N (`{method}`) — `{path_in_repo}`\n\n"
             f"- **Prompts**: `{n_prompts}`\n"
             f"- **Images uploaded**: `{len(png_items)}` PNGs (`slot 0..{max_slot}`, `512x512`)\n"
-            f"- **Method**: `M0` only (unguided 5-NFE FLUX.1-dev + FlowMap LoRA, `CFG=3.5`)\n"
-            f"- **Scores included**: `metadata/candidates_m0.parquet` & `metadata/candidates_m0.csv` "
-            f"(`image_reward`, `hpsv3`, `pickscore`, `clip_cos`), `metadata/pairs_m0.parquet` (`dreamsim`, `lpips`, `dino_dist`), "
-            f"`metadata/manifest.jsonl`, `metadata/winners_m0.jsonl`, `metadata/costs.csv`.\n"
+            f"- **Method**: `{method}` only ({method_desc})\n"
+            f"- **Scores included**: `metadata/candidates_{m_low}.parquet` & `metadata/candidates_{m_low}.csv` "
+            f"(`image_reward`, `hpsv3`, `pickscore`, `clip_cos`), `metadata/manifest.jsonl`, `metadata/costs.csv`.\n"
         )
         (stage / "README.md").write_text(readme, encoding="utf-8")
 
@@ -189,7 +205,7 @@ def cmd_push(args: argparse.Namespace) -> Dict[str, Any]:
             path_in_repo=path_in_repo,
             repo_id=repo_id,
             repo_type="dataset",
-            commit_message=f"Upload M0 Best-of-N ({len(png_items)} PNGs, slots 0..{max_slot}) + rewards & metadata",
+            commit_message=f"Upload {method} Best-of-N ({len(png_items)} PNGs, slots 0..{max_slot}) + rewards & metadata",
         )
 
         # Verify uploaded PNGs exist on HF before any local deletion
@@ -238,6 +254,8 @@ def cmd_pull(args: argparse.Namespace) -> Dict[str, Any]:
     run_dir = Path(args.run_dir).resolve()
     repo_id = str(args.repo)
     path_in_repo = str(args.path_in_repo).strip("/")
+    method = str(getattr(args, "method", "M0")).upper()
+    ext_prefix = "rgbon" if method == "M1" else "bon"
     base_k = int(args.base_k)
     target_n = int(args.target_n)
 
@@ -261,10 +279,10 @@ def cmd_pull(args: argparse.Namespace) -> Dict[str, Any]:
                     if not p.stem.isdigit():
                         continue
                     slot = int(p.stem)
-                    if slot < base_k:
-                        dst = run_dir / "images" / "M0" / pid_dir.name / p.name
+                    if method == "M0" and slot < base_k:
+                        dst = run_dir / "images" / method / pid_dir.name / p.name
                     else:
-                        dst = run_dir / f"bon{target_n}" / "images" / "M0" / pid_dir.name / p.name
+                        dst = run_dir / f"{ext_prefix}{target_n}" / "images" / method / pid_dir.name / p.name
                     dst.parent.mkdir(parents=True, exist_ok=True)
                     shutil.copy2(p, dst)
                     restored += 1
@@ -280,6 +298,7 @@ def main() -> int:
 
     sp_push = sub.add_parser("push")
     sp_push.add_argument("--run-dir", default="runs/fmrg20_m0_m10_norm")
+    sp_push.add_argument("--method", default="M0", choices=["M0", "M1"])
     sp_push.add_argument("--repo", default="Namthukhoa214/Test-time-scaling")
     sp_push.add_argument("--path-in-repo", default="fmrg20_m0_bon")
     sp_push.add_argument("--target-n", type=int, default=None)
@@ -290,6 +309,7 @@ def main() -> int:
 
     sp_pull = sub.add_parser("pull")
     sp_pull.add_argument("--run-dir", default="runs/fmrg20_m0_m10_norm")
+    sp_pull.add_argument("--method", default="M0", choices=["M0", "M1"])
     sp_pull.add_argument("--repo", default="Namthukhoa214/Test-time-scaling")
     sp_pull.add_argument("--path-in-repo", default="fmrg20_m0_bon")
     sp_pull.add_argument("--base-k", type=int, default=8)

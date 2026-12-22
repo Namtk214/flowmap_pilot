@@ -67,15 +67,17 @@ def validate_run(
         except Exception as exc:
             errors.append(f"[{pid}] Initial noise check failed: {exc}")
 
-        # 2. Verify M0 reference cache
-        cache_fp = m0_cache_fingerprint(cfg, pid, prompt, noise_sha, extra=extra_fingerprint_meta)
-        ref_cache = load_m0_ref_cache(run_dir, pid, cache_fp, expected_noise_sha256=noise_sha)
-        if ref_cache is None:
-            errors.append(f"[{pid}] Missing or invalid M0 ref cache (fingerprint mismatch or corrupt).")
-        else:
-            m0_ref_ok += 1
-            if ref_cache.H0.requires_grad or ref_cache.D0_final.requires_grad:
-                errors.append(f"[{pid}] M0 reference tensors must be detached.")
+        # 2. Verify M0 reference cache (only required when M0, M7, or M10 is in methods)
+        needs_m0_ref = "M0" in methods or any(m in methods for m in ("M7", "M10"))
+        if needs_m0_ref:
+            cache_fp = m0_cache_fingerprint(cfg, pid, prompt, noise_sha, extra=extra_fingerprint_meta)
+            ref_cache = load_m0_ref_cache(run_dir, pid, cache_fp, expected_noise_sha256=noise_sha)
+            if ref_cache is None:
+                errors.append(f"[{pid}] Missing or invalid M0 ref cache (fingerprint mismatch or corrupt).")
+            else:
+                m0_ref_ok += 1
+                if ref_cache.H0.requires_grad or ref_cache.D0_final.requires_grad:
+                    errors.append(f"[{pid}] M0 reference tensors must be detached.")
 
         # 3. Verify each method group
         for method in methods:
@@ -143,7 +145,13 @@ def validate_run(
                 if active_cnt == 0 and float(cfg["loss"]["beta"]) > 0:
                     warnings.append(f"[M10/{pid}] No diversity updates were active across M10 steps.")
 
-            if method in ("M7", "M10"):
+            if method == "M1":
+                if int(cost.get("nfe_dino", 0)) != 0:
+                    errors.append(f"[M1/{pid}] Expected nfe_dino==0 during M1 generation.")
+                if any(bool(st.get("diversity_active", False)) for st in corr_steps):
+                    errors.append(f"[M1/{pid}] Expected diversity_active==False across all M1 steps.")
+
+            if method in ("M1", "M7", "M10"):
                 for st in corr_steps:
                     rms_r = float(st.get("rms_gR", 0.0))
                     if not torch.isfinite(torch.tensor(rms_r)) or rms_r == 0.0:

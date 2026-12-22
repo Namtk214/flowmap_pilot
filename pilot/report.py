@@ -32,7 +32,14 @@ from pilot.storage import (
     read_jsonl,
 )
 
-COMPARISONS: List[Tuple[str, str]] = [("M7", "M0"), ("M10", "M0"), ("M10", "M7")]
+COMPARISONS: List[Tuple[str, str]] = [
+    ("M1", "M0"),
+    ("M7", "M0"),
+    ("M10", "M0"),
+    ("M7", "M1"),
+    ("M10", "M1"),
+    ("M10", "M7"),
+]
 
 
 def _fmt(val: Any, digits: int = 4) -> str:
@@ -123,6 +130,7 @@ def _build_costs_table(
         return float(max((float(it.get(key, 0.0)) for it in items), default=0.0))
 
     m0_items = per_method.get("M0", [])
+    m1_items = per_method.get("M1", [])
     m7_items = per_method.get("M7", [])
     m10_items = per_method.get("M10", [])
 
@@ -130,9 +138,11 @@ def _build_costs_table(
     sel_score_s = float(eval_status.get("selection_score_seconds", 0.0))
     tot_groups = max(1, sum(len(v) for v in per_method.values()))
     m0_sel_est_s = sel_score_s * (len(m0_items) / tot_groups)
+    m1_sel_est_s = sel_score_s * (len(m1_items) / tot_groups)
 
     m0_wall = _agg(m0_items, "wall_seconds")
     m0_ref_extra = _agg(m0_items, "extra_ref_seconds")
+    m1_wall = _agg(m1_items, "wall_seconds")
     m7_wall = _agg(m7_items, "wall_seconds")
     m10_wall = _agg(m10_items, "wall_seconds")
 
@@ -260,6 +270,27 @@ def _build_costs_table(
             "notes": "Entire campaign (M0 computed once + cache + M7 + M10). Offline held-out evaluators excluded from sampling cost.",
         },
     ]
+    if "M1" in methods:
+        cost_rows.insert(
+            2,
+            {
+                "category": "M1_reward_guided_Bo8",
+                "groups": len(m1_items),
+                "wall_seconds": round(m1_wall + m1_sel_est_s, 4),
+                "generation_seconds": round(m1_wall, 4),
+                "selection_seconds_est": round(m1_sel_est_s, 4),
+                "extra_ref_seconds": 0.0,
+                "model_load_seconds": round(model_load_s, 4),
+                "warmup_seconds": round(warmup_s, 4),
+                "peak_vram_mb": round(_peak(m1_items, "peak_memory_mb"), 2),
+                "nfe_transformer": int(_agg(m1_items, "nfe_transformer")),
+                "nfe_decoder": int(_agg(m1_items, "nfe_decoder")),
+                "nfe_dino": 0,
+                "nfe_reward": int(_agg(m1_items, "nfe_reward")) + len(m1_items) * 8,
+                "vjp_count": int(_agg(m1_items, "vjp_count")),
+                "notes": "Pure FMRG-J reward-guided Bo8 (independent particles, 1 VJP/particle/step, no M0 ref cache).",
+            },
+        )
     return pd.DataFrame(cost_rows)
 
 
@@ -271,8 +302,8 @@ def _render_scatter_plots(
     """Plot (1) method mean DreamSim vs mean min reward (no frontier interpolation) and (2) per-prompt deltas vs M0."""
     fig, axes = plt.subplots(1, 2, figsize=(12, 5.2), dpi=150)
 
-    colors = {"M0": "#334155", "M7": "#2563eb", "M10": "#d97706"}
-    markers = {"M0": "o", "M7": "s", "M10": "^"}
+    colors = {"M0": "#334155", "M1": "#dc2626", "M7": "#2563eb", "M10": "#d97706"}
+    markers = {"M0": "o", "M1": "D", "M7": "s", "M10": "^"}
 
     # Panel 1: one mean point per method (no frontier interpolation!)
     ax1 = axes[0]
@@ -317,7 +348,7 @@ def _render_scatter_plots(
     piv_ds = per_prompt_df.pivot(index="prompt_id", columns="method", values="dreamsim_mean")
     piv_min = per_prompt_df.pivot(index="prompt_id", columns="method", values="min_reward")
     if "M0" in piv_ds.columns and "M0" in piv_min.columns:
-        for method in [m for m in ("M7", "M10") if m in piv_ds.columns]:
+        for method in [m for m in ("M1", "M7", "M10") if m in piv_ds.columns]:
             common = piv_ds[["M0", method]].dropna().index.intersection(piv_min[["M0", method]].dropna().index)
             if len(common) == 0:
                 continue
@@ -336,7 +367,8 @@ def _render_scatter_plots(
     ax2.set_xlabel("ΔDreamSim (Guided - M0)")
     ax2.set_ylabel("ΔMin ImageReward (Guided - M0)")
     ax2.grid(True, alpha=0.25)
-    ax2.legend(loc="best", fontsize=8)
+    if ax2.get_legend_handles_labels()[0]:
+        ax2.legend(loc="best", fontsize=8)
 
     fig.tight_layout()
     out_path.parent.mkdir(parents=True, exist_ok=True)
@@ -378,7 +410,7 @@ def _render_contact_sheet(
     header_lines = wrapped.splitlines()[:3]
     draw.text((10, 8), "\n".join(header_lines), fill=(15, 23, 42), font=font)
 
-    row_colors = {"M0": (51, 65, 85), "M7": (37, 99, 235), "M10": (217, 119, 6)}
+    row_colors = {"M0": (51, 65, 85), "M1": (220, 38, 38), "M7": (37, 99, 235), "M10": (217, 119, 6)}
 
     for r_idx, method in enumerate(methods):
         y0 = header_h + r_idx * cell_h
@@ -819,7 +851,7 @@ def run_report(
         m0_ds = float(_aligned_series("M0", "dreamsim_mean", common_pids).mean())
         m0_min_r = float(_aligned_series("M0", "min_reward", common_pids).mean())
         qualifying = []
-        for m in [x for x in ("M7", "M10") if x in methods]:
+        for m in [x for x in ("M1", "M7", "M10") if x in methods]:
             m_ds = float(_aligned_series(m, "dreamsim_mean", common_pids).mean())
             m_min_r = float(_aligned_series(m, "min_reward", common_pids).mean())
             ds_ratio = m_ds / m0_ds if m0_ds > 0 else float("nan")
@@ -875,6 +907,14 @@ def run_report(
             f"{_fmt(r.mean_delta)} | {_fmt(r.median_delta)} | [{_fmt(r.ci_low)}, {_fmt(r.ci_high)}] | "
             f"{r.wins}/{r.ties}/{r.losses} |"
         )
+    if top1_df.empty and len(methods) == 1 and common_pids:
+        m_only = methods[0]
+        for metric_label, col in top1_metrics:
+            vals = _aligned_series(m_only, col, common_pids)
+            fin = vals[np.isfinite(vals)]
+            mean_v = float(fin.mean()) if fin.size else float("nan")
+            med_v = float(np.median(fin)) if fin.size else float("nan")
+            md_lines.append(f"| {m_only} | {metric_label} | {int(fin.size)} | {_fmt(mean_v)} | NA | NA | {_fmt(med_v)} | [NA, NA] | 0/0/0 |")
 
     md_lines.extend(
         [
@@ -886,7 +926,8 @@ def run_report(
         ]
     )
     g8_paired = group8_df[group8_df["row_type"] == "paired_delta"]
-    for r in g8_paired.itertuples(index=False):
+    g8_to_render = g8_paired if not g8_paired.empty else group8_df[group8_df["row_type"] == "method_summary"]
+    for r in g8_to_render.itertuples(index=False):
         md_lines.append(
             f"| {r.comparison} | {r.metric} | {r.n_valid} | {_fmt(r.mean_a)} | {_fmt(r.mean_b)} | "
             f"{_fmt(r.mean_delta)} | {_fmt(r.median_delta)} | [{_fmt(r.ci_low)}, {_fmt(r.ci_high)}] | "

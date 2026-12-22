@@ -15,7 +15,7 @@ from typing import Any, Dict, Optional
 
 import yaml
 
-VALID_METHODS = ("M0", "M7", "M10")
+VALID_METHODS = ("M0", "M1", "M7", "M10")
 
 
 def canonical_json_bytes(obj: Any) -> bytes:
@@ -156,6 +156,38 @@ def method_fingerprint(
         return sha256_hex(canonical_json_bytes({"schema": "group_m0_v1", "base": base}))
     gen = cfg["generator"]
     loss = cfg["loss"]
+    if method == "M1":
+        # Pure per-particle FMRG reward guidance: independent of beta, loss_gate, hook, and DINO.
+        m1_payload: Dict[str, Any] = {
+            "schema": "group_m1_v1",
+            "method": "M1",
+            "prompt_id": prompt_id,
+            "prompt": prompt,
+            "noise_sha256": noise_sha256,
+            "k": int(cfg["data"]["k"]),
+            "model": gen["model"],
+            "lora": gen["lora"],
+            "resolution": int(gen["resolution"]),
+            "guidance_scale": float(gen["guidance_scale"]),
+            "sample_mode": gen["sample_mode"],
+            "num_steps": int(gen["num_steps"]),
+            "early_stop": int(gen["early_stop"]),
+            "unguided_steps": int(gen["unguided_steps"]),
+            "warmup_steps": int(gen.get("warmup_steps", 0)),
+            "warmup_particles": int(gen.get("warmup_particles", 1)),
+            "dtype": str(gen["dtype"]),
+            "grad_mode": gen["grad_mode"],
+            "grad_norm_mode": gen["grad_norm_mode"],
+            "num_optim_iters": int(gen["num_optim_iters"]),
+            "step_size": float(gen["step_size"]),
+            "lmbda": float(gen["lmbda"]),
+            "use_adam": bool(gen.get("use_adam", False)),
+            "reward": str(loss["reward"]),
+            "eps": float(loss["eps"]),
+        }
+        if extra:
+            m1_payload["extra"] = extra
+        return sha256_hex(canonical_json_bytes(m1_payload))
     payload = {
         "schema": "group_guided_v1",
         "method": method,

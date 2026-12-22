@@ -1,0 +1,14 @@
+{
+  "source": "huggingface_parquet_column_projection",
+  "dataset": "Min-Jaewon/pickapic-v2",
+  "dataset_revision": "1c27174d0fc20284a3ffe8a1155c36d3dd9a4710",
+  "split": "train",
+  "subset": "default",
+  "shards_total": 170,
+  "shards_read": [
+    "data/train-00000-of-00170.parquet",
+    "data/train-00001-of-00170.parquet"
+  ],
+  "exported_rows": 670,
+  "timestamp_utc": "2026-12-19T07:41:07.401035+00:00"
+}
