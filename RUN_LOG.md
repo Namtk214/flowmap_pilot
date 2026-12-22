@@ -63,3 +63,19 @@
     - `AllSAT` (all 8 seeds `>= 0.8230`): **`45.0%` vs `10.0%`** (`Δ = +35.0%`, 95% CI `[+15.0%, +55.0%]`, **`7W/13T/0L`**).
     - `DreamSim`: **`0.2889` vs `0.2736`** (**`105.6%` of `M0`**); closest-pair `dreamsim_min_pair` **`+0.0189`** (CI `[+0.0068, +0.0316]`, `15W/5L`); `dreamsim_nn_mean` **`+0.0157`** (CI `[+0.0042, +0.0283]`, `13W/7L`); `LPIPS` `0.6805` (`101.4%` M0); `DINO dist` `0.3631` (`101.2%` M0); `duplicate_hash_rate = 0.0000`.
   - **M10_norm GPU Sampling Time**: `652.39s` across 20 prompts (~`32.6s/prompt` with `M0` cache), peak VRAM `33,456.5 MB`.
+
+## 6. Iso-Compute Benchmark: `M0 BoN (N=8,16,24,32,40)` vs `M10_norm` (`runs/fmrg20_m0_m10_norm/bon40/`)
+
+- **Scripts**: `scripts/extend_m0_bon40.py` & `scripts/push_bon_to_hf.py`
+- **HuggingFace Dataset (`M0` 800 PNGs + 7/7 scores + reports)**: `https://huggingface.co/datasets/Namthukhoa214/Test-time-scaling` (`fmrg20_m0_bon/`, commit `e389780fabfc182a4f75ae0335014a162be4e53b`).
+- **Top-1 Winner (`Bo40` iso-FLOPs `~954.4s / 4000 NFE-eq` vs `M10_norm` `828.2s / ~4000 NFE-eq`)**:
+  - `ImageReward Top-1`: **`1.5960` (`M10_norm`) vs `1.4318` (`Bo40`)** (`Δ = +0.1641`, 95% CI **`[+0.0656, +0.2882]`**, **`18/0/2` wins — 90% win rate over `Bo40`**, `19/0/1` over `Bo32` `1.4076`).
+  - `HPSv3 Top-1` (held-out): **`9.9412` (`M10_norm`) vs `9.6872` (`Bo40`)** (`Δ = +0.2540`, `11W/9L`; `Bo16..Bo40` degrades from `9.9723` to `9.64–9.71` due to post-hoc selection overfitting on ImageReward).
+  - `CLIP cosine Top-1` (held-out): `0.2719` vs `0.2726` (`11W/9L`); `PickScore Top-1`: `20.8993` vs `21.1432` (`9W/11L`).
+- **Group-8 Quality vs Diversity (`Top-8 of 40` vs `M10_norm Group-8`)**:
+  - `mean_reward`: `1.2086` (`M10_norm`) beats `Top-8 of 32` (`1.1875`, `+0.0211`, `12W/8L`) and matches `Top-8 of 40` (`1.2373`, `-0.0288`, CI `[-0.1059, +0.0460]`).
+  - **Diversity (statistically significant advantage for `M10_norm` as `Top-8 of N` collapses)**:
+    - `dreamsim_mean`: **`0.2889` vs `0.2658`** (`Δ = +0.0231`, 95% CI **`[+0.0047, +0.0435]`**, `13W/7L`).
+    - `dreamsim_min_pair`: **`0.1924` vs `0.1678`** (`Δ = +0.0246`, 95% CI **`[+0.0108, +0.0382]`**, `15W/5L`).
+    - `dreamsim_nn_mean`: **`0.2266` vs `0.2035`** (`Δ = +0.0231`, 95% CI **`[+0.0110, +0.0358]`**, `16W/4L`).
+    - `lpips_mean`: **`0.6805` vs `0.6600`** (`Δ = +0.0205`, 95% CI **`[+0.0107, +0.0302]`**, **`18W/2L`**).
